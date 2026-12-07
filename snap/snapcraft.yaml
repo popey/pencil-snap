@@ -1,6 +1,6 @@
 name: pencil
 base: core22
-version: '4.0.0'
+version: '4.1.0'
 summary: Sketching and GUI prototyping/wireframing tool
 description: |
   The Pencil Project's unique mission is to build a free and opensource 
@@ -16,8 +16,8 @@ architectures:
 parts:
   pencil:
     plugin: dump
-    source: https://github.com/evolus/pencil/releases/download/v4.0.0/Pencil_4.0.0.ga_amd64.deb
-    source-checksum: sha256/b70c125523cf9ee72fba12ed7610ad0a52cb28ca9081555cbaca5971efb0fc29
+    source: https://pencil.evolus.vn/dl/V4.1.0.ga/Pencil_4.1.0.ga_amd64.deb
+    source-checksum: sha256/b33389c299c7bcbc7684e6191a5346699dd19329071d5941c0b71d9b237044f9
     prime:
       - -opt/Pencil/chrome-sandbox
     stage-packages:

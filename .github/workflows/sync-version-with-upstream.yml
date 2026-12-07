@@ -9,6 +9,8 @@ permissions:
   contents: write
   pull-requests: write
 
+# Repository Settings > Actions > General must also allow GitHub Actions
+# to create and approve pull requests.
 jobs:
   sync-version:
     runs-on: ubuntu-latest
@@ -22,14 +24,47 @@ jobs:
         id: latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          LATEST_VERSION=$(gh release view --repo evolus/pencil --json tagName -q '.tagName' | tr -d 'v')
-          if [ -z "$LATEST_VERSION" ] || [ "$LATEST_VERSION" = "null" ]; then
-            echo "::error::Failed to fetch latest version from GitHub API"
+          set -euo pipefail
+          RELEASE=$(gh api repos/evolus/pencil/releases/latest)
+          TAG=$(jq -er '.tag_name' <<< "$RELEASE")
+          LATEST_VERSION=${TAG#v}
+          if [[ ! "$LATEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected upstream version: $LATEST_VERSION"
             exit 1
           fi
-          echo "version=$LATEST_VERSION" >> $GITHUB_OUTPUT
+          echo "version=$LATEST_VERSION" >> "$GITHUB_OUTPUT"
+          echo "url=https://github.com/evolus/pencil/releases/tag/$TAG" >> "$GITHUB_OUTPUT"
           echo "Latest upstream version: $LATEST_VERSION"
+
+          ASSET_NAME="Pencil_${LATEST_VERSION}.ga_amd64.deb"
+          ASSETS=$(jq --arg name "$ASSET_NAME" '[.assets[] | select(.name == $name and .state == "uploaded")]' <<< "$RELEASE")
+          if [ "$(jq 'length' <<< "$ASSETS")" -eq 0 ]; then
+            # Some releases publish their packages only on the official website.
+            SOURCE="https://pencil.evolus.vn/dl/V${LATEST_VERSION}.ga/$ASSET_NAME"
+            STATUS=$(curl --silent --show-error --location --head --retry 3 \
+              --output /dev/null --write-out '%{http_code}' "$SOURCE")
+            if [ "$STATUS" = 404 ]; then
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Waiting for upstream to upload $ASSET_NAME; leaving the snap unchanged."
+              exit 0
+            elif [ "$STATUS" != 200 ]; then
+              echo "::error::Official download returned HTTP $STATUS"
+              exit 1
+            fi
+          elif [ "$(jq 'length' <<< "$ASSETS")" -eq 1 ]; then
+            SOURCE=$(jq -er '.[0].browser_download_url' <<< "$ASSETS")
+            if [ "$SOURCE" != "https://github.com/evolus/pencil/releases/download/$TAG/$ASSET_NAME" ]; then
+              echo "::error::Unexpected upstream asset URL"
+              exit 1
+            fi
+          else
+            echo "::error::Expected exactly one upstream amd64 Debian package"
+            exit 1
+          fi
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Get current version from snapcraft.yaml
         id: current
@@ -40,8 +75,15 @@ jobs:
 
       - name: Compare versions
         id: compare
+        env:
+          LATEST_VERSION: ${{ steps.latest.outputs.version }}
+          CURRENT_VERSION: ${{ steps.current.outputs.version }}
+          RELEASE_READY: ${{ steps.latest.outputs.ready }}
         run: |
-          if [ "${{ steps.latest.outputs.version }}" != "${{ steps.current.outputs.version }}" ]; then
+          if [ "$RELEASE_READY" != 'true' ]; then
+            echo "needs_update=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream package is not available yet"
+          elif [ "$LATEST_VERSION" != "$CURRENT_VERSION" ]; then
             echo "needs_update=true" >> $GITHUB_OUTPUT
             echo "Version mismatch - update needed"
           else
@@ -51,8 +93,27 @@ jobs:
 
       - name: Update snapcraft.yaml
         if: steps.compare.outputs.needs_update == 'true'
+        env:
+          LATEST_VERSION: ${{ steps.latest.outputs.version }}
+          SOURCE: ${{ steps.latest.outputs.source }}
+        shell: bash
         run: |
-          sed -i "s/^version: .*/version: '${{ steps.latest.outputs.version }}'/" snap/snapcraft.yaml
+          set -euo pipefail
+          PACKAGE=$(mktemp)
+          trap 'rm -f "$PACKAGE"' EXIT
+          curl --fail --location --retry 3 --output "$PACKAGE" "$SOURCE"
+          if [ "$(dpkg-deb --field "$PACKAGE" Package)" != pencil ] || \
+             [ "$(dpkg-deb --field "$PACKAGE" Version)" != "$LATEST_VERSION" ] || \
+             [ "$(dpkg-deb --field "$PACKAGE" Architecture)" != amd64 ]; then
+            echo "::error::Downloaded package does not match the requested Pencil release"
+            exit 1
+          fi
+          CHECKSUM=$(sha256sum "$PACKAGE" | cut -d ' ' -f 1)
+          sed -i \
+            -e "s/^version: .*/version: '$LATEST_VERSION'/" \
+            -e "s|^    source: .*|    source: $SOURCE|" \
+            -e "s|^    source-checksum: .*|    source-checksum: sha256/$CHECKSUM|" \
+            snap/snapcraft.yaml
 
       - name: Create Pull Request
         if: steps.compare.outputs.needs_update == 'true'
@@ -67,6 +128,8 @@ jobs:
             - Previous: `${{ steps.current.outputs.version }}`
             - New: `${{ steps.latest.outputs.version }}`
 
-            [Upstream release](https://github.com/evolus/pencil/releases/tag/${{ steps.latest.outputs.version }})
+            Updates the version, amd64 Debian package URL, and SHA-256 checksum together.
+
+            [Upstream release](${{ steps.latest.outputs.url }})
           branch: auto-update-${{ steps.latest.outputs.version }}
           delete-branch: true
