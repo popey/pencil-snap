@@ -1,6 +1,6 @@
 name: pencil
 base: core22
-version: '4.0.0'
+version: '4.1.0'
 summary: Sketching and GUI prototyping/wireframing tool
 description: |
   The Pencil Project's unique mission is to build a free and opensource 
